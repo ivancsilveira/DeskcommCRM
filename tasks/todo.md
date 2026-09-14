@@ -81,3 +81,51 @@ Ordem definida pelo Rafael: **PRD → Regras de Negócio → Specs → Epics →
 - [ ] Quebrar stories em tasks técnicas
 - [ ] Sequenciar com dependências explícitas
 - [ ] Cronograma e marcos
+
+---
+
+## Segurança — achados da auditoria das 7 camadas (2026-09-14)
+
+Medição feita contra `b76a7a3`, camada por camada, sobre a lista de falhas
+comuns em app gerado por IA (autorização no cliente, segredo exposto, falha de
+autenticação, RLS, agente de IA, sandboxing, governança).
+
+**As 7 camadas passam.** Nada de papel no `localStorage`, nenhum segredo no
+código, `getUser()` no backend, RLS com varredura que pega policy sabotada,
+agente sem execução de código, webhook de saída que resolve DNS antes do fetch.
+O que sobrou são três buracos reais, em ordem de risco:
+
+- [ ] **Rate limit em webhook e cron** — `/api/v1/webhooks/waha/*`,
+      `/nuvemshop/*`, `/meta/[token]`, `/channel/[token]` e as rotas de
+      `/api/v1/cron/*` têm guard (HMAC `timingSafeEqual`, cron fail-closed) mas
+      **nenhum teto de volume**. Não é força bruta de credencial — é derrubar a
+      VPS do cliente com requisição infinita, e cada uma faz trabalho de banco
+      antes de recusar. A superfície de auth já foi fechada (`lib/auth/rate-limit.ts`,
+      issue #64); estas ficaram de fora. Marcado 🔴 em `docs/threat-model.md` (T1).
+      Conferir quem já tem, antes de agir:
+      `grep -rln "checkRateLimit" app/api --include=*.ts | grep -v '\.test\.'`
+
+- [ ] **`TRUNCATE` em `api_audit_log` concedido a `anon`, `authenticated` e
+      `service_role`** — resíduo do dump enumerar privilégios desta tabela. Não é
+      alcançável pela REST (o PostgREST não emite `TRUNCATE`), então não é buraco
+      de superfície hoje; é o privilégio que esvazia INTEIRA a tabela que a
+      doutrina chama de append-only, esperando um caminho SQL direto aparecer.
+      O `CLAUDE.md` já documenta a ressalva. Conferir na fonte:
+      ```bash
+      psql "$SUPABASE_DB_URL" -c "select grantee, privilege_type from information_schema.role_table_grants
+        where table_name='api_audit_log' and privilege_type in ('DELETE','UPDATE','TRUNCATE');"
+      ```
+      Ao revogar: o `revoke` tem de entrar no apêndice idempotente do
+      `baseline.sql`, senão não chega a quem já instalou.
+
+- [ ] **Guardrails do agente são um arquivo só** (`lib/ai/guardrails/lista-de-conferencia.ts`)
+      — pouco perto do que a camada de "agente de IA" exige. Risco aqui é de
+      conteúdo e alucinação, não de invasão: o agente não executa código e o
+      `tests/invariants/mcp-nao-alcanca-outro-tenant.test.ts` prova que ele não
+      cruza tenant. Avaliar o que falta antes de escrever qualquer coisa.
+
+**Fora deste repo (pousada Villa Canziani, sistema PHP no HostGator):** as chaves
+de API dos endpoints do Beds24 viajam em **query string**
+(`?chave=...`, `?k=...`) — vazam em log de acesso, histórico de navegador e
+`Referer`. Quatro chaves já circularam em prints. Trocar nos arquivos PHP e nas
+linhas do cron. Detalhe no handoff `HANDOFF-beds24-overbooking-2026-09-09.md`.
