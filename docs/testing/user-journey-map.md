@@ -25,7 +25,10 @@ Contexto do código: primeiro usuário nasce do `scripts/bootstrap-owner.ts`
 Wizard: welcome → whatsapp → (nuvemshop se `NUVEMSHOP_ENABLED`) → setup-ai →
 **testar** → invite-team → done. A ordem, os rótulos e o resumo final saem de uma
 fonte só (`lib/onboarding/passos.ts`) — eram três listas que discordavam. Gate:
-`organizations.onboarded_at`. MFA obrigatório pra admin logo após o wizard.
+`organizations.onboarded_at`. **A verificação em duas etapas NÃO é mais imposta** — nem
+ao dono do self-host: `install.sh` e `bootstrap-owner.ts` criam o platform admin com
+`mfa_required=false`, e `exigeCadastroDeMfa` só cobra quem a plataforma ou a empresa
+marcou (J1.33–J1.35).
 
 | # | Caso | Expectativa |
 |---|------|-------------|
@@ -38,7 +41,7 @@ fonte só (`lib/onboarding/passos.ts`) — eram três listas que discordavam. Ga
 | J1.7 | Setup IA: criar agente default | `ai_agents` criado **e a versão publicada aponta para o provedor que a instalação escolheu**, com o modelo curado DAQUELE provedor; avança |
 | J1.8 | Invite team: enviar convite SEM Resend configurado (realidade da VPS fresca) | UI **não mente**: mostra que email não saiu + oferece `accept_url` copiável |
 | J1.9 | Done: "Ir para o Inbox" | seta `onboarded_at`, cai no `/app/inbox` |
-| J1.10 | Gate MFA pós-onboarding | blocker aparece; enrolar TOTP + ver/salvar recovery codes funciona de ponta a ponta |
+| J1.10 | Gate MFA pós-onboarding **quando alguém o exigiu** | numa instalação fresca o blocker **não** aparece (J1.33 — ninguém marcou `mfa_required`); com a exigência ligada em Configurações › Segurança, ele aparece e enrolar TOTP + ver/salvar recovery codes funciona de ponta a ponta — a revalidação do Server Action não pode desmontar o modal antes dos recovery codes (defeito M12) |
 | J1.11 | Abandonar no meio e voltar (fecha browser no step 3) | retoma exatamente no step pendente |
 | J1.12 | Tentar `/app/inbox` antes de concluir | redirect pro onboarding, sem loop |
 | J1.13 | Reabrir `/onboarding` depois de concluído | redirect pro app (wizard não reabre) |
@@ -70,7 +73,27 @@ fonte só (`lib/onboarding/passos.ts`) — eram três listas que discordavam. Ga
 
 > **A jornada J1 passou a ter GATE.** `tests/e2e/wizard-do-funcionario.spec.ts` roda no CI (SPECS_PARTE_1) e cobre o wizard inteiro pela tela — do login ao "Começar a usar" — criando a PRÓPRIA organização, porque o seed compartilhado entrega uma já onboardada e zerá-la mandaria as specs seguintes para dentro do onboarding. Fica de fora só o ensaio com resposta real, que exige chave de IA com saldo. `vps-fresh-onboarding.spec.ts` continua fora do gate (depende de WAHA, Redis, Resend e Nuvemshop) e segue sendo a prova mais completa, para rodar à mão.
 
-> **Achado ABERTO (não é regressão, é primeira impressão):** percorrendo o wizard inteiro num tenant fresco, o botão "Começar a usar" entrega o dono no Inbox e a PRIMEIRA coisa que ele vê é um modal bloqueante de verificação em duas etapas — um sétimo passo que a barra de progresso do wizard nunca anunciou. O MFA obrigatório para `admin` é decisão de produto e está correto; o que está errado é ele aparecer como surpresa depois de seis passos que se apresentaram como o caminho completo. Conserto natural: virar passo do wizard, ou ao menos ser anunciado na tela final. Fora do escopo da frente do quadro de clientes.
+> **Achado FECHADO em 2026-08-28 — e o conserto NÃO foi o que este parágrafo previa.**
+> Aqui se lia, como aberto, o modal bloqueante de verificação em duas etapas que recebia o
+> dono logo depois do "Começar a usar" — o sétimo passo que a barra de progresso nunca
+> anunciou. O parágrafo propunha "virar passo do wizard"; o que aconteceu foi mais fundo: o
+> cadastro **deixou de ser imposto**. `lib/auth/politica-mfa.ts` passou a LER
+> `platform_admins.mfa_required` — coluna que já existia, aparecia na tela com badge de
+> sim/não e **nunca era lida** —, e as duas portas de instalação passaram a gravar `false`
+> explícito contra o default `true` da coluna.
+>
+> **Por que ele sobreviveu à mudança de doutrina por um dia:** `scripts/bootstrap-owner.ts`
+> já gravava `false`, mas o `install.sh` omitia a coluna e herdava o default `true` — e o
+> `install.sh` é o caminho de TODO self-hoster. Os dois caminhos de instalação discordavam,
+> e o defeito seguia vivo justamente por onde o produto é instalado de verdade. Fechado no
+> PR #395. Provado em J1.33–J1.35.
+>
+> Para reconferir sem acreditar nesta linha:
+>
+> ```bash
+> grep -n "mfa_required" hostgator-setup-kit/install.sh scripts/bootstrap-owner.ts
+> pnpm exec vitest run lib/auth/politica-mfa.test.ts tests/unit/require-role-mfa.test.ts
+> ```
 
 > **J1.21 — FECHADA.** O agente do onboarding nascia `kind='rag_bot'` (o default do banco, de quando o produto só tinha o formato antigo), abria no editor legado — Temperature, Top K, Similarity threshold — e as capacidades que ele recebia ligadas ficavam **invisíveis** para o dono: funcionavam no runtime e não tinham superfície de configuração, que é o invariante 6 do Sistema Vivo quebrado.
 >
